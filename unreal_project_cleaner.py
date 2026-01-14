@@ -268,52 +268,227 @@ class UnrealProjectCleaner:
                     if dir_name == "Binaries":
                         # Проверяем, не находится ли это в плагине с исходниками
                         if not self.has_plugin_source(dir_path):
-                            size = self.get_directory_size(dir_path)
-                            results.append(ScanResult(dir_path, ItemType.BINARIES, size))
+                            # Проверяем, что это действительно UE Binaries
+                            if self.is_unreal_binaries(dir_path):
+                                size = self.get_directory_size(dir_path)
+                                results.append(ScanResult(dir_path, ItemType.BINARIES, size))
                         dirs.remove(dir_name)  # Не заходим внутрь
                     
                     # DerivedDataCache
                     elif dir_name == "DerivedDataCache":
-                        size = self.get_directory_size(dir_path)
-                        results.append(ScanResult(dir_path, ItemType.DERIVED_DATA_CACHE, size))
+                        # Проверяем, что это действительно UE DerivedDataCache
+                        if self.is_unreal_derived_data_cache(dir_path):
+                            size = self.get_directory_size(dir_path)
+                            results.append(ScanResult(dir_path, ItemType.DERIVED_DATA_CACHE, size))
                         dirs.remove(dir_name)
                     
                     # Intermediate
                     elif dir_name == "Intermediate":
-                        size = self.get_directory_size(dir_path)
-                        results.append(ScanResult(dir_path, ItemType.INTERMEDIATE, size))
+                        # Проверяем, что это действительно UE Intermediate
+                        if self.is_unreal_intermediate(dir_path):
+                            size = self.get_directory_size(dir_path)
+                            results.append(ScanResult(dir_path, ItemType.INTERMEDIATE, size))
                         dirs.remove(dir_name)
                     
                     # Saved
                     elif dir_name == "Saved":
-                        size = self.get_directory_size(dir_path)
-                        results.append(ScanResult(dir_path, ItemType.SAVED, size))
+                        # Проверяем, что это действительно UE Saved
+                        if self.is_unreal_saved(dir_path):
+                            size = self.get_directory_size(dir_path)
+                            results.append(ScanResult(dir_path, ItemType.SAVED, size))
                         dirs.remove(dir_name)
                     
                     # Build
                     elif dir_name == "Build":
-                        size = self.get_directory_size(dir_path)
-                        results.append(ScanResult(dir_path, ItemType.BUILD, size))
+                        # Проверяем, что это действительно UE Build
+                        if self.is_unreal_build(dir_path):
+                            size = self.get_directory_size(dir_path)
+                            results.append(ScanResult(dir_path, ItemType.BUILD, size))
                         dirs.remove(dir_name)
                     
                     # .vs
                     elif dir_name == ".vs":
-                        size = self.get_directory_size(dir_path)
-                        results.append(ScanResult(dir_path, ItemType.VISUAL_STUDIO, size))
+                        # Проверяем, что это действительно .vs для UE проекта
+                        if self.is_unreal_visual_studio(dir_path):
+                            size = self.get_directory_size(dir_path)
+                            results.append(ScanResult(dir_path, ItemType.VISUAL_STUDIO, size))
                         dirs.remove(dir_name)
                 
                 # Проверка файлов решения
                 for file_name in files:
                     file_path = root_path / file_name
                     if file_name.endswith(('.sln', '.vcxproj', '.filters')):
-                        size = file_path.stat().st_size
-                        results.append(ScanResult(file_path, ItemType.SOLUTION_FILES, size))
+                        # Проверяем, что файлы решения принадлежат UE проекту
+                        if self.is_unreal_project_context(file_path):
+                            size = file_path.stat().st_size
+                            results.append(ScanResult(file_path, ItemType.SOLUTION_FILES, size))
             
             # Обновление UI в главном потоке
             self.root.after(0, self.scan_complete, results)
         
         except Exception as e:
             self.root.after(0, lambda: self.scan_error(str(e)))
+    
+    def is_unreal_project_context(self, path: Path) -> bool:
+        """
+        Проверяет, находится ли путь в контексте UE проекта
+        (есть ли .uproject файл в родительских директориях, но не выше выбранной директории)
+        """
+        try:
+            current = path.parent if path.is_file() else path
+            selected_dir = self.selected_directory
+            
+            # Проверяем текущую директорию и родительские (до выбранной директории)
+            while current and current.exists():
+                # Не проверяем выше выбранной директории
+                try:
+                    current.relative_to(selected_dir)
+                except ValueError:
+                    # Вышли за пределы выбранной директории
+                    break
+                
+                try:
+                    # Ищем .uproject файлы в текущей директории
+                    for item in current.iterdir():
+                        if item.is_file() and item.suffix == '.uproject':
+                            return True
+                except (OSError, PermissionError):
+                    pass
+                
+                if current == current.parent:  # Дошли до корня
+                    break
+                current = current.parent
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_binaries(self, path: Path) -> bool:
+        """Проверяет, является ли каталог Binaries каталогом UE проекта"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # Проверяем контекст проекта
+        if not self.is_unreal_project_context(path):
+            return False
+        
+        # Проверяем наличие характерных файлов (.dll, .exe, .pdb)
+        try:
+            for item in path.rglob('*'):
+                if item.is_file():
+                    ext = item.suffix.lower()
+                    if ext in ('.dll', '.exe', '.pdb', '.dylib', '.so'):
+                        return True
+                    # Ограничиваем глубину поиска
+                    if len(item.relative_to(path).parts) > 3:
+                        break
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_derived_data_cache(self, path: Path) -> bool:
+        """Проверяет, является ли каталог DerivedDataCache каталогом UE"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # DerivedDataCache может находиться как в проекте, так и в общем хранилище UE
+        # Проверяем структуру (хешированные папки, файлы .uasset, .umap)
+        try:
+            count = 0
+            file_count = 0
+            for item in path.iterdir():
+                if item.is_dir():
+                    # Хешированные папки (обычно длинные строки из букв и цифр)
+                    if len(item.name) > 10 and all(c.isalnum() for c in item.name[:10]):
+                        count += 1
+                elif item.is_file():
+                    ext = item.suffix.lower()
+                    if ext in ('.uasset', '.umap', '.ubulk', '.uexp'):
+                        file_count += 1
+                # Если есть несколько хешированных папок или UE файлы - это скорее всего UE
+                if count > 2 or file_count > 0:
+                    return True
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_intermediate(self, path: Path) -> bool:
+        """Проверяет, является ли каталог Intermediate каталогом UE проекта"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # Проверяем контекст проекта
+        if not self.is_unreal_project_context(path):
+            return False
+        
+        # Intermediate должен содержать Build.cs файлы или .uprojectdirs
+        try:
+            for item in path.rglob('*'):
+                if item.is_file():
+                    if item.name.endswith('.Build.cs') or item.name == '.uprojectdirs':
+                        return True
+                    # Ограничиваем поиск
+                    if len(item.relative_to(path).parts) > 4:
+                        break
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_saved(self, path: Path) -> bool:
+        """Проверяет, является ли каталог Saved каталогом UE проекта"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # Проверяем контекст проекта
+        if not self.is_unreal_project_context(path):
+            return False
+        
+        # Saved должен содержать типичные папки: Config, Logs, SaveGames, и т.д.
+        typical_dirs = {'Config', 'Logs', 'SaveGames', 'Crashes', 'Cooked', 'StagedBuilds'}
+        try:
+            for item in path.iterdir():
+                if item.is_dir() and item.name in typical_dirs:
+                    return True
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_build(self, path: Path) -> bool:
+        """Проверяет, является ли каталог Build каталогом UE проекта"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # Проверяем контекст проекта
+        if not self.is_unreal_project_context(path):
+            return False
+        
+        # Build должен содержать .sln или .vcxproj файлы
+        try:
+            for item in path.rglob('*.vcxproj'):
+                if item.is_file():
+                    return True
+            # Также проверяем наличие .sln
+            for item in path.glob('*.sln'):
+                if item.is_file():
+                    return True
+        except Exception:
+            pass
+        return False
+    
+    def is_unreal_visual_studio(self, path: Path) -> bool:
+        """Проверяет, является ли .vs каталогом UE проекта"""
+        if not path.exists() or not path.is_dir():
+            return False
+        
+        # .vs должен находиться рядом с .uproject или .sln
+        parent = path.parent
+        try:
+            for item in parent.iterdir():
+                if item.is_file():
+                    if item.suffix in ('.uproject', '.sln'):
+                        return True
+        except Exception:
+            pass
+        return False
     
     def has_plugin_source(self, binaries_path: Path) -> bool:
         """
